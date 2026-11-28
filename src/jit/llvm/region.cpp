@@ -381,6 +381,12 @@ private:
   }
 
   void admission() {
+    if (direct_) {
+      // This region accesses guest RAM without changing the owner's views.
+      for (unsigned bank = 0; bank < direct_views_.size(); ++bank) {
+        direct_views_[bank] = {load_direct_base(bank, false), load_direct_base(bank, true)};
+      }
+    }
     initial_cycles_ = load(64, offsetof(Cpu, cycles));
     initial_instructions_ = load(64, offsetof(Cpu, instructions));
     status_ = reg(32, offsetof(Registers, sr));
@@ -651,7 +657,7 @@ private:
       // Only the architectural peripheral boundary remains. Host protection
       // handles ordinary memory, including holes and discarded-write pages.
       require(ir_.CreateICmpULT(ir_.CreateOr(bounds.first, bounds.last), ir_.getInt64(io_begin)));
-      return direct_base(bank, false);
+      return direct_views_[bank][0];
     }
     const auto order = window_order(bank, writing);
     for (const auto index : order) { static_cast<void>(binding(bank, index, writing)); }
@@ -965,7 +971,7 @@ private:
     record_addresses_ = false;
   }
 
-  V direct_base(const unsigned bank, const bool writing) {
+  V load_direct_base(const unsigned bank, const bool writing) {
     const auto offset = offsetof(NativeContext, runtime) +
                         (writing ? offsetof(JitRuntime, writes) + (bank * sizeof(Word *))
                                  : offsetof(JitRuntime, memory) + (bank * sizeof(JitMemory)) +
@@ -991,8 +997,9 @@ private:
   V memory(const NativeMove &move, V at, const bool writing) {
     const auto bank = move.space == Space::x ? 0U : 1U;
     if (direct_) {
-      return ir_.CreateGEP(
-          ir_.getInt32Ty(), direct_base(bank, writing), ir_.CreateZExt(at, ir_.getInt64Ty()));
+      return ir_.CreateGEP(ir_.getInt32Ty(),
+                           direct_views_[bank][writing ? 1U : 0U],
+                           ir_.CreateZExt(at, ir_.getInt64Ty()));
     }
     auto *base = move.address.mode == 6 ? absolute_bases_[bank].at(move.address.extra & word_mask)
                                         : memory_bases_[bank][move.address.index];
@@ -1891,6 +1898,7 @@ private:
   std::array<V, agu_registers> cursors_{}, strides_{}, modifiers_{}, masks_{}, origins_{};
   std::array<Bounds, agu_registers> rings_{};
   std::array<V, agu_registers> single_lengths_{};
+  std::array<std::array<V, 2>, 2> direct_views_{};
   std::array<std::array<V, agu_registers>, 2> memory_bases_{};
   std::array<std::map<Word, V>, 2> absolute_bases_;
   std::array<std::vector<std::array<Binding, 2>>, 2> bindings_;
